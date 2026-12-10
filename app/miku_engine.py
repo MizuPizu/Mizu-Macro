@@ -28,7 +28,7 @@ def detect(frame):
 
 def main(drain,home):
     import ctypes, dxcam
-    p=argparse.ArgumentParser(); p.add_argument('--toggle-vk',type=int,default=117); p.add_argument('--stop-vk',type=int,default=119); p.add_argument('--timeout',type=float,default=2); p.add_argument('--gap',type=float,default=3); p.add_argument('--dry',action='store_true'); args=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--toggle-vk',type=int,default=117); p.add_argument('--stop-vk',type=int,default=119); p.add_argument('--timeout',type=float,default=0); p.add_argument('--gap',type=float,default=3); p.add_argument('--dry',action='store_true'); args=p.parse_args()
     from ctypes import wintypes
     class KEYBDINPUT(ctypes.Structure):
         _fields_=[('wVk',wintypes.WORD),('wScan',wintypes.WORD),('dwFlags',wintypes.DWORD),('time',wintypes.DWORD),('dwExtraInfo',ctypes.c_size_t)]
@@ -66,14 +66,14 @@ def main(drain,home):
                     if down and not prev.get(k):
                         if k==args.toggle_vk: commands.append('toggle')
                         elif k==args.stop_vk: commands.append('stop')
-                        elif armed and now>suppress and move is None: move=k; deadline=now+args.timeout; tracks=[]; print('Waiting for orb',flush=True)
+                        elif armed and now>suppress and (move is None or not any(now-t[5]<.35 for t in tracks)): move=k; deadline=now+args.timeout; tracks=[]; print('Waiting for orb',flush=True)
                     prev[k]=down
                 for c in commands:
                     if c=='stop': running=False
                     elif c=='toggle': armed=not armed; move=None; tracks=[]; print('Tracking: '+str(armed),flush=True)
                 if not running: break
                 if not armed or move is None: time.sleep(.005); continue
-                if now>deadline: move=None; tracks=[]; print('Sequence ended / timeout',flush=True); continue
+                if args.timeout>0 and now>deadline: move=None; tracks=[]; print('Sequence ended / timeout',flush=True); continue
                 frame=cam.get_latest_frame()
                 if frame is None: continue
                 hwnd=u.GetForegroundWindow(); buf=ctypes.create_unicode_buffer(256); u.GetWindowTextW(hwnd,buf,256)
