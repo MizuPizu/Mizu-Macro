@@ -1,7 +1,7 @@
 name: Build Windows release
 on:
   push:
-    branches: [Dev]
+    branches: [main]
     paths: ['app/version.json']
   workflow_dispatch:
     inputs:
@@ -13,7 +13,7 @@ permissions:
   contents: write
 jobs:
   build:
-    if: github.ref == 'refs/heads/Dev'
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
