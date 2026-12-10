@@ -27,7 +27,7 @@ if '--engine' in sys.argv or '--miku' in sys.argv:
     raise SystemExit
 from tkinter import ttk, font as tkfont
 from PIL import ImageDraw
-root=tk.Tk(); root.title('Mizu Macro! — V2.1.3'); root.geometry('1120x760'); root.minsize(850,650)
+root=tk.Tk(); root.title('Mizu Macro! — V2.1.4'); root.geometry('1120x760'); root.minsize(850,700)
 try: root.iconbitmap(str(BASE/'mizu.ico'))
 except tk.TclError: pass
 art=Image.open(BASE/'art.png').convert('RGB')
@@ -43,11 +43,19 @@ except (OSError,ValueError,TypeError): pass
 if any(settings[k] not in keymap for k in ('key','stop')) or len({settings[k] for k in ('key','stop')})!=2:
     settings.update(key='F6',stop='F8')
 vars={k:tk.StringVar(value=v) for k,v in settings.items()}
-def save():
+def save(kind='Settings'):
     try:
-        p,l,t=[float(vars[k].get()) for k in ('ping','lead','tol')]; assert 0<=p<=500 and -20<=l<=20 and .2<=t<=3; assert all(vars[k].get() in keymap for k in ('key','stop')); assert len({vars[k].get() for k in ('key','stop')})==2
+        if kind=='Nanami':
+            p,l,t=[float(vars[k].get()) for k in ('ping','lead','tol')]
+            if not (0<=p<=500 and -20<=l<=20 and .2<=t<=3): raise ValueError('Invalid Nanami timing settings')
+        if kind=='Miku':
+            timeout=float(vars['miku_timeout'].get()); gap=float(vars['miku_gap'].get())
+            if not (0<=timeout<float('inf')): raise ValueError('Timeout must be zero or a positive number')
+            if not (0<=gap<=15): raise ValueError('Ring gap must be between 0 and 15')
+            if any(vars[k].get() in ('1','3') for k in ('key','stop')): raise ValueError('Miku hotkeys cannot be 1 or 3')
+        if any(vars[k].get() not in keymap for k in ('key','stop')) or vars['key'].get()==vars['stop'].get(): raise ValueError('Invalid or duplicate hotkeys')
         (HOME/'settings.json').write_text(json.dumps({k:v.get() for k,v in vars.items()},indent=2)); return True
-    except (ValueError,AssertionError,OSError): messagebox.showerror('Settings','Invalid values, duplicate hotkeys, or unable to save settings.'); return False
+    except (ValueError,OSError) as e: messagebox.showerror('Settings',str(e)); return False
 stats=dict(critical=0,black_flash=0,failed=0,uncertain=0,streak=0,best=0,timing_failure=0,missed_input=0,streak_failure=0)
 history=[]
 widgets=[]
@@ -78,7 +86,7 @@ def render(event=None):
     widgets.clear(); canvas.delete('all'); photos.clear(); buttons.clear()
     # Cover the window without distorting the artwork; right anchor protects mascot.
     img=ImageOps.fit(art,(w,h),Image.Resampling.LANCZOS,centering=(1,.5)); photo=ImageTk.PhotoImage(img); photos.append(photo); canvas.create_image(0,0,image=photo,anchor='nw')
-    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.1.3  /  NANAMI V5.2',10,anchor='ne')
+    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.1.4  /  NANAMI V5.2',10,anchor='ne')
     x=24
     for name,bw in [('Nanami',112),('Miku',146),('Settings',110),('Statistics',146)]:
         button(x,79,bw,43,name,lambda n=name:show(n),tab.get()==name); x+=bw+8
@@ -88,7 +96,9 @@ def render(event=None):
         text(35,190,status.get(),17,'#a9e0ce' if status.get()=='ARMED' else '#f5b2df',True,tag='status'); text(35,226,'Black Flash  /  V5.2',12)
         bw=min(350,int(w*.40))
         for i,(t,c) in enumerate([('Start engine',start),('Arm / disarm',lambda:send('toggle') if active_engine=='Nanami' else None),('Stop engine',lambda:send('stop'))]): button(35,265+i*58,bw,49,t,c,i==1)
-        text(35,450,f"{vars['key'].get()} toggle  /  {vars['stop'].get()} stop",10)
+        for i,(k,label) in enumerate([('ping','Reference ping (ms)'),('lead','Prediction lead (ms)'),('tol','Alignment tolerance (%)')]):
+            y=440+i*32; text(35,y+5,label,10); field(235,y,90,k)
+        button(35,542,180,38,'Save settings',lambda:save('Nanami'))
     elif name=='Miku':
         text(35,190,status.get() if active_engine=='Miku' else 'OFFLINE',17,'#a9e0ce',True,tag='status')
         text(35,226,'Moves 1 & 3 / experimental ring tracker',12)
@@ -98,6 +108,7 @@ def render(event=None):
         button(35,381,bw,49,'Stop engine',lambda:send('stop'))
         text(35,450,'Timeout (0 = off)'); field(235,445,90,'miku_timeout')
         text(35,485,'Ring gap (540p px)'); field(235,480,90,'miku_gap')
+        button(35,520,180,38,'Save settings',lambda:save('Miku'))
     elif name=='Statistics':
         text(35,190,'Nanami / session verification',12)
         text(35,226,'Critical hit progression',11,'#a9e0ce',True)
@@ -110,9 +121,9 @@ def render(event=None):
             y=310+i*29; text(35,y,label,11); text(310,y,str(value),15,'#f5b2df',True,anchor='ne')
         text(35,520,'Uncertain excluded from accuracy; detected bars only.',9)
     elif name=='Settings':
-        for i,(k,t) in enumerate([('ping','Reference ping (ms)'),('lead','Prediction lead (ms)'),('tol','Alignment tolerance (%)'),('key','Activate / deactivate'),('stop','Emergency stop')]):
-            y=190+i*43; text(35,y+5,t,10); field(235,y,135,k,i>=3)
-        button(35,415,180,43,'Save settings',save); text(35,466,'Restart engine to apply changes.',10)
+        for i,(k,t) in enumerate([('key','Activate / deactivate'),('stop','Emergency stop')]):
+            y=190+i*43; text(35,y+5,t,10); field(235,y,135,k,True)
+        button(35,295,180,43,'Save settings',lambda:save('Settings')); text(35,346,'Restart engine to apply changes.',10)
     else: text(35,210,'Reserved for a future macro.',13)
     text(35,h-112,'Activity log',11,'#a9e0ce',True); text(35,h-87,'',10,tag='logtext'); refresh_log()
 def update_status(*args):
@@ -126,15 +137,13 @@ active_engine=None
 def start(kind="Nanami",dry=False):
     global proc,active_engine
     if proc and proc.poll() is None: return
-    if not save(): return
-    try:
-        assert 0<=float(vars['miku_timeout'].get())<float('inf') and 0<=float(vars['miku_gap'].get())<=15
-        assert all(vars[k].get() not in ('1','3') for k in ('key','stop')) if kind=='Miku' else True
-    except (ValueError,AssertionError): messagebox.showerror('Miku','Invalid timeout, gap or conflicting hotkeys'); return
+    if not save(kind): return
     cmd=[sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(Path(__file__).resolve())]
-    cmd+=['--engine','--ping-ms',vars['ping'].get(),'--lead-ms',vars['lead'].get(),'--tolerance',str(float(vars['tol'].get())/100),'--toggle-vk',str(keymap[vars['key'].get()]),'--stop-vk',str(keymap[vars['stop'].get()])]
+    hotkeys=['--toggle-vk',str(keymap[vars['key'].get()]),'--stop-vk',str(keymap[vars['stop'].get()])]
     if kind=='Miku':
-        cmd=cmd[:1 if getattr(sys,'frozen',False) else 2]+['--miku','--toggle-vk',str(keymap[vars['key'].get()]),'--stop-vk',str(keymap[vars['stop'].get()]),'--timeout',vars['miku_timeout'].get(),'--gap',vars['miku_gap'].get()]+(['--dry'] if dry else [])
+        cmd+=['--miku']+hotkeys+['--timeout',vars['miku_timeout'].get(),'--gap',vars['miku_gap'].get()]+(['--dry'] if dry else [])
+    else:
+        cmd+=['--engine','--ping-ms',vars['ping'].get(),'--lead-ms',vars['lead'].get(),'--tolerance',str(float(vars['tol'].get())/100)]+hotkeys
     try: proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env={**os.environ,'PYTHONUNBUFFERED':'1'})
     except OSError as e: messagebox.showerror('Launch failed',str(e)); return
     active_engine=kind
