@@ -5,19 +5,24 @@ from pathlib import Path
 
 ANGLES=np.linspace(0,2*np.pi,96,endpoint=False)
 COS=np.cos(ANGLES); SIN=np.sin(ANGLES)
-def radial(mask,x,y,r):
+def radial(mask,x,y,r,edge=None,limit=None):
     radii=np.arange(max(1,round(r)+1),min(110,round(r*2.5)))
     xs=np.rint(x+radii[:,None]*COS).astype(int)
     ys=np.rint(y+radii[:,None]*SIN).astype(int)
     valid=(xs>=0)&(xs<mask.shape[1])&(ys>=0)&(ys<mask.shape[0])
     scores=np.mean((mask[np.clip(ys,0,mask.shape[0]-1),np.clip(xs,0,mask.shape[1]-1)]>0)&valid,axis=1)
-    candidates=radii[scores>.55]
+    if edge is not None:
+        es=np.mean((edge[np.clip(ys,0,mask.shape[0]-1),np.clip(xs,0,mask.shape[1]-1)]>0)&valid,axis=1)
+        scores=np.maximum(scores*(.65+.35*es),es*.85)
+    candidates=radii[(scores>.55)&(radii<=limit if limit is not None else True)]
     return int(candidates[-1]) if len(candidates) else None
 
 def detect(frame,tracks=()):
     h,w=frame.shape[:2]; scale=540/h
     small=cv2.resize(frame,(round(w*scale),540)); hsv=cv2.cvtColor(small,cv2.COLOR_BGR2HSV)
     mask=cv2.inRange(hsv,(85,100,125),(110,255,255))
+    edge=cv2.Canny(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY),45,110)
+    edge=cv2.dilate(edge,np.ones((3,3),np.uint8))
     filled=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((5,5),np.uint8))
     contours,_=cv2.findContours(filled,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)
     out=[]
@@ -34,7 +39,7 @@ def detect(frame,tracks=()):
     for t in tracks:
         x,y,r=t[0],t[1],t[8]
         if t[4] or any(np.hypot(x-a,y-b)<22 for a,b,_,_ in out): continue
-        outer=radial(mask,x,y,r)
+        outer=radial(mask,x,y,r,edge,t[2]+2)
         if outer is not None and r+1<=outer<=t[2]+2:
             out.append((x,y,r,outer))
     return out
