@@ -46,7 +46,9 @@ def detect(frame,tracks=()):
 
 def main(drain,home):
     import ctypes, dxcam
-    p=argparse.ArgumentParser(); p.add_argument('--toggle-vk',type=int,default=117); p.add_argument('--stop-vk',type=int,default=119); p.add_argument('--timeout',type=float,default=0); p.add_argument('--gap',type=float,default=3); p.add_argument('--dry',action='store_true'); args=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--toggle-vk',type=int,default=117); p.add_argument('--stop-vk',type=int,default=119); p.add_argument('--timeout',type=float,default=0); p.add_argument('--gap',type=float,default=3); p.add_argument('--ping-ms',type=float,default=0); p.add_argument('--dry',action='store_true'); args=p.parse_args()
+    if not -250<=args.ping_ms<=250: p.error('Ping adjustment must be between -250 and 250 ms')
+    lead=args.ping_ms/1000
     from ctypes import wintypes
     class KEYBDINPUT(ctypes.Structure):
         _fields_=[('wVk',wintypes.WORD),('wScan',wintypes.WORD),('dwFlags',wintypes.DWORD),('time',wintypes.DWORD),('dwExtraInfo',ctypes.c_size_t)]
@@ -112,20 +114,24 @@ def main(drain,home):
                             if 15<speed<500 and gaps[-1]>args.gap:
                                 residual=np.max(np.abs(gaps-np.polyval(np.polyfit(ts-ts[0],gaps,1),ts-ts[0])))
                                 eta=(gaps[-1]-args.gap)/speed
-                                if residual<=3 and eta<=.18: t[7]=ts[-1]+eta
+                                if residual<=3 and eta<=.18+max(0,lead): t[7]=ts[-1]+eta-lead
                                 else: t[7]=None
                     event='track'
-                    if not t[4] and t[3]>=2 and 0<=outer-r<=args.gap:
+                    if not t[4] and t[3]>=2 and 0<=outer-r<=args.gap and (lead>=0 or t[7] is None):
+                        if lead<0:
+                            t[7]=now-lead
+                            log.writerow([now,move-48,round(x,1),round(y,1),round(r,1),outer,'track'])
+                            continue
                         t[4]=True; event='would_press' if args.dry else 'press'; suppress=now+.15
                         if not args.dry: event += '_sent' if press_key(move) else '_failed'
                         print(f'Miku {event}: {move-48}',flush=True)
                     log.writerow([now,move-48,round(x,1),round(y,1),round(r,1),outer,event])
                 for t in tracks:
-                    if not t[4] and t[7] is not None and time.perf_counter()>=t[7] and now-t[5]<.18 and time.perf_counter()-t[7]<.045:
+                    if not t[4] and t[7] is not None and time.perf_counter()>=t[7] and now-t[5]<.18+max(0,-lead) and time.perf_counter()-t[7]<.045:
                         t[4]=True; suppress=time.perf_counter()+.15
                         event='would_press_predicted' if args.dry else 'press_predicted'
                         if not args.dry:
                             event += '_sent' if press_key(move) else '_failed'
                         log.writerow([suppress-.15,move-48,round(t[0],1),round(t[1],1),'',t[2],event]); print(f'Miku {event}: {move-48}',flush=True)
-                tracks=[t for t in tracks if now-t[5]<.35]; f.flush()
+                tracks=[t for t in tracks if now-t[5]<.35+max(0,-lead)]; f.flush()
     finally: cam.stop()
