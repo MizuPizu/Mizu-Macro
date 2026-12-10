@@ -1,5 +1,5 @@
 """Experimental Miku ring tracker. Offline detection is independent of Windows input."""
-import cv2, numpy as np, time, csv, argparse
+import cv2, numpy as np, time, csv, argparse, threading, queue
 from collections import deque
 from pathlib import Path
 
@@ -15,7 +15,11 @@ def radial(mask,x,y,r,edge=None,limit=None):
         es=np.mean((edge[np.clip(ys,0,mask.shape[0]-1),np.clip(xs,0,mask.shape[1]-1)]>0)&valid,axis=1)
         scores=np.maximum(scores*(.65+.35*es),es*.85)
     candidates=radii[(scores>.55)&(radii<=limit if limit is not None else True)]
-    return int(candidates[-1]) if len(candidates) else None
+    if not len(candidates): return None
+    i=int(np.where(radii==candidates[-1])[0][0])
+    if i+1<len(scores) and scores[i]>scores[i+1]:
+        return float(radii[i]+np.clip((scores[i]-.55)/(scores[i]-scores[i+1]),0,1))
+    return float(radii[i])
 
 def detect(frame,tracks=()):
     h,w=frame.shape[:2]; scale=540/h
@@ -73,14 +77,28 @@ def main(drain,home):
         up=send(10)
         print(f'Miku SendInput down={down} up={up}',flush=True)
         return down[0]==1 and up[0]==1
-    cam=dxcam.create(output_color='BGR'); cam.start(target_fps=120,video_mode=True)
+    jobs=queue.Queue(); results=queue.Queue()
+    def input_worker():
+        while True:
+            job=jobs.get()
+            if job is None: return
+            vk,scheduled=job
+            actual=time.perf_counter()
+            ok=press_key(vk)
+            results.put((actual,vk,scheduled,ok))
+    worker=threading.Thread(target=input_worker,daemon=True); worker.start()
+    cam=dxcam.create(output_color='BGR'); cam.start(target_fps=120,video_mode=False)
     armed=False; move=None; deadline=0; tracks=[]; prev={}; suppress=0; running=True
+    previous_frame=None
     print('Capture started',flush=True)
     try:
         with open(Path(home)/time.strftime('miku_%Y%m%d_%H%M%S.csv'),'w',newline='') as f:
-            log=csv.writer(f); log.writerow(['time','move','x','y','orb_radius','ring_radius','event'])
+            log=csv.writer(f); log.writerow(['time','move','x','y','orb_radius','ring_radius','event','processing_ms','scheduled_time','input_delay_ms'])
             while running:
                 now=time.perf_counter(); commands=drain()
+                while not results.empty():
+                    actual,vk,scheduled,ok=results.get_nowait()
+                    log.writerow([actual,vk-48,'','','','', 'input_sent' if ok else 'input_failed','',scheduled,(actual-scheduled)*1000])
                 for k in (args.toggle_vk,args.stop_vk,49,51):
                     down=bool(u.GetAsyncKeyState(k)&0x8000)
                     if down and not prev.get(k):
@@ -98,40 +116,44 @@ def main(drain,home):
                 if frame is None: continue
                 hwnd=u.GetForegroundWindow(); buf=ctypes.create_unicode_buffer(256); u.GetWindowTextW(hwnd,buf,256)
                 if 'roblox' not in buf.value.lower(): move=None; tracks=[]; continue
-                for x,y,r,outer in detect(frame,tracks):
+                fresh=previous_frame is None or not np.array_equal(frame,previous_frame)
+                observations=detect(frame,tracks) if fresh else []
+                if fresh: previous_frame=frame.copy()
+                now=time.perf_counter()
+                for x,y,r,outer in observations:
                     deadline=now+args.timeout
                     t=next((t for t in tracks if np.hypot(t[0]-x,t[1]-y)<22),None)
-                    if t is None: t=[x,y,outer,0,False,now,deque(maxlen=12),None,r]; tracks.append(t)
+                    if t is None: t=[x,y,outer,0,False,now,deque(maxlen=7),None,r]; tracks.append(t)
                     else:
                         if outer<t[2]-.4: t[3]+=1
                         t[2]=outer; t[5]=now
                     if not t[6] or abs((outer-t[8])-t[6][-1][1])>=.5:
                         t[6].append((now,outer-t[8]))
+                    t[6]=deque(((a,b) for a,b in t[6] if now-a<.25),maxlen=7)
+                    if outer-r>args.gap: t[7]=None
                     if len(t[6])>=3 and t[3]>=2:
                         ts=np.array([a for a,b in t[6]]); gaps=np.array([b for a,b in t[6]])
                         if ts[-1]-ts[0]>.025:
-                            speed=-np.polyfit(ts-ts[0],gaps,1)[0]
+                            weights=np.linspace(.5,1,len(ts))
+                            speed=-np.polyfit(ts-ts[0],gaps,1,w=weights)[0]
                             if 15<speed<500 and gaps[-1]>args.gap:
-                                residual=np.max(np.abs(gaps-np.polyval(np.polyfit(ts-ts[0],gaps,1),ts-ts[0])))
+                                residual=np.max(np.abs(gaps-np.polyval(np.polyfit(ts-ts[0],gaps,1,w=weights),ts-ts[0])))
                                 eta=(gaps[-1]-args.gap)/speed
                                 if residual<=3 and eta<=.18+max(0,lead): t[7]=ts[-1]+eta-lead
                                 else: t[7]=None
                     event='track'
-                    if not t[4] and t[3]>=2 and 0<=outer-r<=args.gap and (lead>=0 or t[7] is None):
-                        if lead<0:
-                            t[7]=now-lead
-                            log.writerow([now,move-48,round(x,1),round(y,1),round(r,1),outer,'track'])
-                            continue
-                        t[4]=True; event='would_press' if args.dry else 'press'; suppress=now+.15
-                        if not args.dry: event += '_sent' if press_key(move) else '_failed'
-                        print(f'Miku {event}: {move-48}',flush=True)
-                    log.writerow([now,move-48,round(x,1),round(y,1),round(r,1),outer,event])
+                    if not t[4] and t[3]>=2 and 0<=outer-r<=args.gap and t[7] is None:
+                        t[7]=now+max(0,-lead)
+                    log.writerow([now,move-48,round(x,1),round(y,1),round(r,2),outer,event,(time.perf_counter()-now)*1000,t[7],''])
                 for t in tracks:
                     if not t[4] and t[7] is not None and time.perf_counter()>=t[7] and now-t[5]<.18+max(0,-lead) and time.perf_counter()-t[7]<.045:
                         t[4]=True; suppress=time.perf_counter()+.15
                         event='would_press_predicted' if args.dry else 'press_predicted'
                         if not args.dry:
-                            event += '_sent' if press_key(move) else '_failed'
+                            jobs.put((move,t[7])); event += '_queued'
                         log.writerow([suppress-.15,move-48,round(t[0],1),round(t[1],1),'',t[2],event]); print(f'Miku {event}: {move-48}',flush=True)
                 tracks=[t for t in tracks if now-t[5]<.35+max(0,-lead)]; f.flush()
-    finally: cam.stop()
+    finally:
+        cam.stop()
+        jobs.put(None)
+        worker.join(timeout=1)
