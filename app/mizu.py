@@ -27,7 +27,7 @@ if '--engine' in sys.argv or '--miku' in sys.argv:
     raise SystemExit
 from tkinter import ttk, font as tkfont
 from PIL import ImageDraw
-root=tk.Tk(); root.title('Mizu Macro! — V2.2.1'); root.geometry('1120x760'); root.minsize(850,700)
+root=tk.Tk(); root.title('Mizu Macro! — V2.3.0'); root.geometry('1120x760'); root.minsize(850,700)
 try: root.iconbitmap(str(BASE/'mizu.ico'))
 except tk.TclError: pass
 art=Image.open(BASE/'art.png').convert('RGB')
@@ -36,7 +36,7 @@ canvas=tk.Canvas(root,highlightthickness=0,bg='#16465d'); canvas.pack(fill='both
 style=ttk.Style(root); style.theme_use('clam'); style.configure('Mizu.TCombobox',fieldbackground='#286178',background='#a9e0ce',foreground='#e3f5ef'); style.map('Mizu.TCombobox',fieldbackground=[('readonly','#286178')],foreground=[('readonly','#e3f5ef')])
 q=queue.Queue(); proc=None; closing=False; status=tk.StringVar(value='OFFLINE'); tab=tk.StringVar(value='Nanami')
 keymap={**{f'F{i}':111+i for i in range(1,13)},**{chr(i):i for i in range(65,91)},**{str(i):48+i for i in range(10)},'Mouse 4':5,'Mouse 5':6,'Insert':45,'Delete':46,'Home':36,'End':35,'Page Up':33,'Page Down':34,'Space':32,'Escape':27,'Left Shift':160,'Right Shift':161,'Left Ctrl':162,'Right Ctrl':163,'Left Alt':164,'Right Alt':165}
-settings={'ping':'35','lead':'0','tol':'1','key':'F6','stop':'F8','miku_timeout':'0','miku_gap':'3','miku_ping':'0'}
+settings={'ping':'35','lead':'0','tol':'1','key':'F6','stop':'F8','miku_timeout':'0','miku_gap':'3','miku_ping':'0','miku_method':'legacy'}
 try:
     loaded=json.loads((HOME/'settings.json').read_text()); settings.update({k:str(loaded[k]) for k in settings if k in loaded})
 except (OSError,ValueError,TypeError): pass
@@ -78,6 +78,12 @@ def field(x,y,w,k,combo=False):
     if combo: obj=ttk.Combobox(canvas,textvariable=vars[k],values=list(keymap),state='readonly',style='Mizu.TCombobox')
     else: obj=tk.Entry(canvas,textvariable=vars[k],bg='#286178',fg='#e4f5ee',insertbackground='#e4f5ee',relief='flat',font=(family,11))
     widgets.append(obj); canvas.create_window(x,y,window=obj,width=w,height=28,anchor='nw')
+def switch_miku():
+    if proc and proc.poll() is None:
+        messagebox.showinfo('Miku','Stop the engine before switching.')
+        return
+    vars['miku_method'].set('image' if vars['miku_method'].get()=='legacy' else 'legacy')
+    save('Miku'); render()
 def show(name):
     tab.set(name); render()
 def render(event=None):
@@ -87,7 +93,7 @@ def render(event=None):
     widgets.clear(); canvas.delete('all'); photos.clear(); buttons.clear()
     # Cover the window without distorting the artwork; right anchor protects mascot.
     img=ImageOps.fit(art,(w,h),Image.Resampling.LANCZOS,centering=(1,.5)); photo=ImageTk.PhotoImage(img); photos.append(photo); canvas.create_image(0,0,image=photo,anchor='nw')
-    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.2.1  /  NANAMI V5.2',10,anchor='ne')
+    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.3.0  /  NANAMI V5.2',10,anchor='ne')
     x=24
     for name,bw in [('Nanami',112),('Miku',146),('Settings',110),('Statistics',146)]:
         button(x,79,bw,43,name,lambda n=name:show(n),tab.get()==name); x+=bw+8
@@ -102,7 +108,7 @@ def render(event=None):
         button(35,542,180,38,'Save settings',lambda:save('Nanami'))
     elif name=='Miku':
         text(35,190,status.get() if active_engine=='Miku' else 'OFFLINE',17,'#a9e0ce',True,tag='status')
-        text(35,226,'Moves 1 & 3 / experimental ring tracker',12)
+        button(35,220,320,38,'Engine: '+('Image / timer' if vars['miku_method'].get()=='image' else 'Legacy')+' (switch)',switch_miku)
         bw=min(350,int(w*.40))
         button(35,265,bw,49,'Start Miku',lambda:start('Miku'),True)
         button(35,323,bw,49,'Arm / disarm',lambda:send('toggle') if active_engine=='Miku' else None)
@@ -143,7 +149,7 @@ def start(kind="Nanami",dry=False):
     cmd=[sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(Path(__file__).resolve())]
     hotkeys=['--toggle-vk',str(keymap[vars['key'].get()]),'--stop-vk',str(keymap[vars['stop'].get()])]
     if kind=='Miku':
-        cmd+=['--miku']+hotkeys+['--timeout',vars['miku_timeout'].get(),'--gap',vars['miku_gap'].get(),'--ping-ms',vars['miku_ping'].get()]+(['--dry'] if dry else [])
+        cmd+=['--miku','--method',vars['miku_method'].get()]+hotkeys+['--timeout',vars['miku_timeout'].get(),'--gap',vars['miku_gap'].get(),'--ping-ms',vars['miku_ping'].get()]+(['--dry'] if dry else [])
     else:
         cmd+=['--engine','--ping-ms',vars['ping'].get(),'--lead-ms',vars['lead'].get(),'--tolerance',str(float(vars['tol'].get())/100)]+hotkeys
     try: proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env={**os.environ,'PYTHONUNBUFFERED':'1'})
