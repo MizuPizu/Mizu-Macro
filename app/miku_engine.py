@@ -29,7 +29,31 @@ def detect(frame):
 def main(drain,home):
     import ctypes, dxcam
     p=argparse.ArgumentParser(); p.add_argument('--toggle-vk',type=int,default=117); p.add_argument('--stop-vk',type=int,default=119); p.add_argument('--timeout',type=float,default=2); p.add_argument('--gap',type=float,default=3); p.add_argument('--dry',action='store_true'); args=p.parse_args()
-    u=ctypes.windll.user32; cam=dxcam.create(output_color='BGR'); cam.start(target_fps=120,video_mode=True)
+    from ctypes import wintypes
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_=[('wVk',wintypes.WORD),('wScan',wintypes.WORD),('dwFlags',wintypes.DWORD),('time',wintypes.DWORD),('dwExtraInfo',ctypes.c_size_t)]
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_=[('dx',wintypes.LONG),('dy',wintypes.LONG),('mouseData',wintypes.DWORD),('dwFlags',wintypes.DWORD),('time',wintypes.DWORD),('dwExtraInfo',ctypes.c_size_t)]
+    class INPUTUNION(ctypes.Union):
+        _fields_=[('ki',KEYBDINPUT),('mi',MOUSEINPUT)]
+    class INPUT(ctypes.Structure):
+        _fields_=[('type',wintypes.DWORD),('data',INPUTUNION)]
+    u=ctypes.WinDLL('user32',use_last_error=True)
+    u.SendInput.argtypes=[wintypes.UINT,ctypes.POINTER(INPUT),ctypes.c_int]
+    u.SendInput.restype=wintypes.UINT
+    def press_key(vk):
+        scan=u.MapVirtualKeyW(vk,0)
+        def send(flags):
+            packet=INPUT(1,INPUTUNION(ki=KEYBDINPUT(0,scan,flags,0,0)))
+            ctypes.set_last_error(0)
+            result=u.SendInput(1,ctypes.byref(packet),ctypes.sizeof(packet))
+            return result,ctypes.get_last_error()
+        down=send(8)
+        time.sleep(.035)
+        up=send(10)
+        print(f'Miku SendInput down={down} up={up}',flush=True)
+        return down[0]==1 and up[0]==1
+    cam=dxcam.create(output_color='BGR'); cam.start(target_fps=120,video_mode=True)
     armed=False; move=None; deadline=0; tracks=[]; prev={}; suppress=0; running=True
     print('Capture started',flush=True)
     try:
@@ -71,7 +95,7 @@ def main(drain,home):
                     event='track'
                     if not t[4] and t[3]>=2 and 0<=outer-r<=args.gap:
                         t[4]=True; event='would_press' if args.dry else 'press'; suppress=now+.15
-                        if not args.dry: u.keybd_event(move,0,0,0); time.sleep(.025); u.keybd_event(move,0,2,0)
+                        if not args.dry: event += '_sent' if press_key(move) else '_failed'
                         print(f'Miku {event}: {move-48}',flush=True)
                     log.writerow([now,move-48,round(x,1),round(y,1),round(r,1),outer,event])
                 for t in tracks:
@@ -79,7 +103,7 @@ def main(drain,home):
                         t[4]=True; suppress=time.perf_counter()+.15
                         event='would_press_predicted' if args.dry else 'press_predicted'
                         if not args.dry:
-                            u.keybd_event(move,0,0,0); time.sleep(.025); u.keybd_event(move,0,2,0)
+                            event += '_sent' if press_key(move) else '_failed'
                         log.writerow([time.perf_counter(),move-48,round(t[0],1),round(t[1],1),'',t[2],event]); print(f'Miku {event}: {move-48}',flush=True)
                 tracks=[t for t in tracks if now-t[5]<.35]; f.flush()
     finally: cam.stop()
