@@ -1,5 +1,8 @@
 name: Build Windows release
 on:
+  push:
+    branches: [main]
+    paths: ['app/version.json']
   workflow_dispatch:
     inputs:
       version:
@@ -10,6 +13,7 @@ permissions:
   contents: write
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +27,8 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
+          if (-not $env:VERSION) { $env:VERSION = (Get-Content app/version.json -Raw | ConvertFrom-Json).version }
+          "VERSION=$env:VERSION" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
           python -c "import json,os,pathlib; pathlib.Path('app/version.json').write_text(json.dumps({'version':os.environ['VERSION']}))"
           python -m compileall -q app launcher.py
@@ -35,7 +41,6 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
         run: |
           gh release create "v$env:VERSION" dist/Mizu-Macro.exe mizu-update.zip --target "${{ github.sha }}" --title "Mizu Macro v$env:VERSION" --generate-notes
           if ($LASTEXITCODE -ne 0) { throw 'Release failed' }
