@@ -55,9 +55,76 @@ def detect(frame,tracks=()):
         if outer is not None: out.append((x,y,r,outer))
     return out
 
+
+# Experimental image-state detector: synthetic annular templates, not a trained CNN.
+def image_states(frame):
+    h,w=frame.shape[:2]
+    im=cv2.resize(frame,(round(w*540/h),540))
+    hsv=cv2.cvtColor(im,cv2.COLOR_BGR2HSV)
+    mask=cv2.inRange(hsv,(80,65,110),(120,255,255))
+    gray=cv2.cvtColor(im,cv2.COLOR_BGR2GRAY)
+    edges=cv2.Canny(gray,45,100)
+    circles=cv2.HoughCircles(gray,cv2.HOUGH_GRADIENT,1.5,45,param1=100,param2=32,minRadius=33,maxRadius=51)
+    out=[]
+    if circles is None: return out
+    for x,y,r in circles[0]:
+        x,y,r=map(float,(x,y,r))
+        if x-r*2<0 or y-r*2<0 or x+r*2>=im.shape[1] or y+r*2>=im.shape[0]: continue
+        def sample(img,rr):
+            return cv2.remap(img,(x+rr[:,None]*COS).astype(np.float32),(y+rr[:,None]*SIN).astype(np.float32),cv2.INTER_LINEAR)
+        if np.mean(sample(mask,np.array([r*.55,r*.75]))>100)<.35: continue
+        rr=np.arange(r+1,r*2.3,1)
+        e=sample(edges,rr)>40
+        c=sample(mask,rr)>100
+        # Compare circular edge templates at successive visual phases.
+        scores=np.mean(e,axis=1)+.5*np.mean(c,axis=1)
+        peaks=np.where((scores[1:-1]>=scores[:-2])&(scores[1:-1]>=scores[2:]))[0]+1
+        candidates=[i for i in peaks if np.mean(c[i])>.45 and np.mean(e[i])>.12]
+        if not candidates: continue
+        i=max(candidates,key=lambda i:scores[i])
+        out.append((x,y,r,float(rr[i])))
+    return out
+
+class ImageTracker:
+    def __init__(self):
+        self.tracks=[]
+        self.duration={}
+    def update(self,frame,now,move,gap,lead):
+        obs=image_states(frame)
+        self.tracks=[t for t in self.tracks if now-t['seen']<.25]
+        used=set(); events=[]
+        for x,y,r,outer in obs:
+            phase=(outer-r)/r
+            choices=[(np.hypot(t['x']-x,t['y']-y),i,t) for i,t in enumerate(self.tracks) if i not in used and np.hypot(t['x']-x,t['y']-y)<55]
+            if choices:
+                _,i,t=min(choices,key=lambda a:a[0])
+                if phase>t['phase']+.35 and (t['done'] or now-t['seen']>.05): choices=[]
+            if not choices:
+                t=dict(x=x,y=y,seen=now,start=now,initial=phase,phase=phase,done=False,n=0,ready=False)
+                self.tracks.append(t); i=len(self.tracks)-1
+            used.add(i)
+            t['n']+=1
+            t.update(x=x,y=y,seen=now,phase=phase)
+            ready=phase<=max(gap/r,.045)
+            if ready and not t['ready'] and t['initial']>.55 and t['n']>=3:
+                self.duration.setdefault(move,deque(maxlen=12)).append(now-t['start'])
+                t['ready']=True
+            durations=self.duration.get(move,())
+            predicted=t['start']+float(np.median(durations)) if len(durations)>=3 and t['initial']>.55 else None
+            due=now+max(0,-lead) if ready else None
+            if predicted is not None and phase<.22 and abs(predicted-now)<.08:
+                due=predicted-lead
+            if not t['done'] and t['n']>=3 and due is not None:
+                if 'due' not in t: t['due']=due
+                if now>=t['due'] and now-t['due']<.04:
+                    t['done']=True; events.append((x,y,r,outer,t['due']))
+            elif not ready and phase>.22: t.pop('due',None)
+        return events
+
+
 def main(drain,home):
     import ctypes, dxcam
-    p=argparse.ArgumentParser(); p.add_argument('--toggle-vk',type=int,default=117); p.add_argument('--stop-vk',type=int,default=119); p.add_argument('--timeout',type=float,default=0); p.add_argument('--gap',type=float,default=3); p.add_argument('--ping-ms',type=float,default=0); p.add_argument('--dry',action='store_true'); args=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--toggle-vk',type=int,default=117); p.add_argument('--stop-vk',type=int,default=119); p.add_argument('--timeout',type=float,default=0); p.add_argument('--gap',type=float,default=3); p.add_argument('--ping-ms',type=float,default=0); p.add_argument('--dry',action='store_true'); p.add_argument('--method',choices=['legacy','image'],default='legacy'); args=p.parse_args()
     if not -250<=args.ping_ms<=250: p.error('Ping adjustment must be between -250 and 250 ms')
     lead=args.ping_ms/1000
     from ctypes import wintypes
@@ -97,6 +164,7 @@ def main(drain,home):
     cam=dxcam.create(output_color='BGR'); cam.start(target_fps=120,video_mode=False)
     armed=False; move=None; deadline=0; tracks=[]; prev={}; suppress=0; running=True
     previous_frame=None
+    image_tracker=ImageTracker()
     print('Capture started',flush=True)
     try:
         with open(Path(home)/time.strftime('miku_%Y%m%d_%H%M%S.csv'),'w',newline='') as f:
@@ -111,20 +179,30 @@ def main(drain,home):
                     if down and not prev.get(k):
                         if k==args.toggle_vk: commands.append('toggle')
                         elif k==args.stop_vk: commands.append('stop')
-                        elif armed and now>suppress and (move is None or not any(now-t[5]<.35 for t in tracks)): move=k; deadline=now+args.timeout; tracks=[]; print('Waiting for orb',flush=True)
+                        elif armed and now>suppress and (move is None or not any(now-t[5]<.35 for t in tracks) and not any(now-t['seen']<.35 for t in image_tracker.tracks)): move=k; deadline=now+args.timeout; tracks=[]; image_tracker.tracks.clear(); print('Waiting for orb',flush=True)
                     prev[k]=down
                 for c in commands:
                     if c=='stop': running=False
-                    elif c=='toggle': armed=not armed; move=None; tracks=[]; print('Tracking: '+str(armed),flush=True)
+                    elif c=='toggle': armed=not armed; move=None; tracks=[]; image_tracker.tracks.clear(); print('Tracking: '+str(armed),flush=True)
                 if not running: break
                 if not armed or move is None: time.sleep(.005); continue
                 if args.timeout>0 and now>deadline: move=None; tracks=[]; print('Sequence ended / timeout',flush=True); continue
                 frame=cam.get_latest_frame()
                 if frame is None: continue
                 hwnd=u.GetForegroundWindow(); buf=ctypes.create_unicode_buffer(256); u.GetWindowTextW(hwnd,buf,256)
-                if 'roblox' not in buf.value.lower(): move=None; tracks=[]; continue
+                if 'roblox' not in buf.value.lower(): move=None; tracks=[]; image_tracker.tracks.clear(); continue
                 fresh=previous_frame is None or not np.array_equal(frame,previous_frame)
                 captured=time.perf_counter()
+                if args.method=='image':
+                    if fresh:
+                        previous_frame=frame.copy()
+                        for x,y,r,outer,due in image_tracker.update(frame,captured,move,args.gap,lead):
+                            suppress=time.perf_counter()+.15
+                            if not args.dry: jobs.put((move,due))
+                            log.writerow([captured,move-48,x,y,r,outer,'image_ready',(time.perf_counter()-captured)*1000,due,''])
+                        if image_tracker.tracks: deadline=captured+args.timeout
+                    f.flush()
+                    continue
                 observations=detect(frame,tracks) if fresh else []
                 processing_ms=(time.perf_counter()-captured)*1000
                 if fresh: previous_frame=frame.copy()
