@@ -27,7 +27,7 @@ if '--engine' in sys.argv or '--miku' in sys.argv:
     raise SystemExit
 from tkinter import ttk, font as tkfont
 from PIL import ImageDraw
-root=tk.Tk(); root.title('Mizu Macro! — V2.1.5'); root.geometry('1120x760'); root.minsize(850,700)
+root=tk.Tk(); root.title('Mizu Macro! — V2.1.6'); root.geometry('1120x760'); root.minsize(850,700)
 try: root.iconbitmap(str(BASE/'mizu.ico'))
 except tk.TclError: pass
 art=Image.open(BASE/'art.png').convert('RGB')
@@ -86,7 +86,7 @@ def render(event=None):
     widgets.clear(); canvas.delete('all'); photos.clear(); buttons.clear()
     # Cover the window without distorting the artwork; right anchor protects mascot.
     img=ImageOps.fit(art,(w,h),Image.Resampling.LANCZOS,centering=(1,.5)); photo=ImageTk.PhotoImage(img); photos.append(photo); canvas.create_image(0,0,image=photo,anchor='nw')
-    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.1.5  /  NANAMI V5.2',10,anchor='ne')
+    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.1.6  /  NANAMI V5.2',10,anchor='ne')
     x=24
     for name,bw in [('Nanami',112),('Miku',146),('Settings',110),('Statistics',146)]:
         button(x,79,bw,43,name,lambda n=name:show(n),tab.get()==name); x+=bw+8
