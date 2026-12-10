@@ -1,5 +1,6 @@
 """Experimental Miku ring tracker. Offline detection is independent of Windows input."""
 import cv2, numpy as np, time, csv, argparse
+from collections import deque
 from pathlib import Path
 
 def detect(frame):
@@ -56,15 +57,29 @@ def main(drain,home):
                 for x,y,r,outer in detect(frame):
                     deadline=now+args.timeout
                     t=next((t for t in tracks if np.hypot(t[0]-x,t[1]-y)<22),None)
-                    if t is None: t=[x,y,outer,0,False,now]; tracks.append(t)
+                    if t is None: t=[x,y,outer,0,False,now,deque(maxlen=8),None]; tracks.append(t)
                     else:
                         if outer<t[2]-.4: t[3]+=1
                         t[2]=outer; t[5]=now
+                    t[6].append((now,outer-r))
+                    if len(t[6])>=3 and t[3]>=2:
+                        ts=np.array([a for a,b in t[6]]); gaps=np.array([b for a,b in t[6]])
+                        if ts[-1]-ts[0]>.025:
+                            speed=-np.polyfit(ts-ts[0],gaps,1)[0]
+                            if 10<speed<1000 and gaps[-1]>args.gap:
+                                t[7]=now+min(.25,(gaps[-1]-args.gap)/speed)
                     event='track'
                     if not t[4] and t[3]>=2 and 0<=outer-r<=args.gap:
                         t[4]=True; event='would_press' if args.dry else 'press'; suppress=now+.15
-                        if not args.dry: u.keybd_event(move,0,0,0); u.keybd_event(move,0,2,0)
+                        if not args.dry: u.keybd_event(move,0,0,0); time.sleep(.025); u.keybd_event(move,0,2,0)
                         print(f'Miku {event}: {move-48}',flush=True)
                     log.writerow([now,move-48,round(x,1),round(y,1),round(r,1),outer,event])
+                for t in tracks:
+                    if not t[4] and t[7] is not None and time.perf_counter()>=t[7] and now-t[5]<.25:
+                        t[4]=True; suppress=time.perf_counter()+.15
+                        event='would_press_predicted' if args.dry else 'press_predicted'
+                        if not args.dry:
+                            u.keybd_event(move,0,0,0); time.sleep(.025); u.keybd_event(move,0,2,0)
+                        log.writerow([time.perf_counter(),move-48,round(t[0],1),round(t[1],1),'',t[2],event]); print(f'Miku {event}: {move-48}',flush=True)
                 tracks=[t for t in tracks if now-t[5]<.35]; f.flush()
     finally: cam.stop()
