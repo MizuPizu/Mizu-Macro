@@ -3,55 +3,56 @@ import cv2, numpy as np, time, csv, argparse, threading, queue
 from collections import deque
 from pathlib import Path
 
-ANGLES=np.linspace(0,2*np.pi,96,endpoint=False)
+ANGLES=np.linspace(0,2*np.pi,128,endpoint=False)
 COS=np.cos(ANGLES); SIN=np.sin(ANGLES)
-def radial(mask,x,y,r,edge=None,limit=None):
-    radii=np.arange(max(1,round(r)+1),min(110,round(r*2.5)))
-    xs=np.rint(x+radii[:,None]*COS).astype(int)
-    ys=np.rint(y+radii[:,None]*SIN).astype(int)
-    valid=(xs>=0)&(xs<mask.shape[1])&(ys>=0)&(ys<mask.shape[0])
-    scores=np.mean((mask[np.clip(ys,0,mask.shape[0]-1),np.clip(xs,0,mask.shape[1]-1)]>0)&valid,axis=1)
-    if edge is not None:
-        es=np.mean((edge[np.clip(ys,0,mask.shape[0]-1),np.clip(xs,0,mask.shape[1]-1)]>0)&valid,axis=1)
-        scores=np.maximum(scores*(.65+.35*es),es*.85)
-    # A thin circular band must contrast with its radial neighbours.
-    contrast=scores-np.minimum(np.r_[scores[:1],scores[:-1]],np.r_[scores[1:],scores[-1:]])
-    candidates=radii[(scores>.55)&(contrast>.035)&(radii<=limit if limit is not None else True)]
-    if not len(candidates): return None
-    i=int(np.where(radii==candidates[-1])[0][0])
-    if i+1<len(scores) and scores[i]>scores[i+1]:
-        return float(radii[i]+np.clip((scores[i]-.55)/(scores[i]-scores[i+1]),0,1))
+
+def ring(gray,mask,x,y,r,prior=None):
+    radii=np.arange(max(r+0.5,prior-18 if prior is not None else r+0.5),min(r*2.5,prior+4 if prior is not None else 110),.5)
+    if len(radii)<3: return None
+    def sample(im,rr):
+        return cv2.remap(im,(x+rr[:,None]*COS).astype(np.float32),(y+rr[:,None]*SIN).astype(np.float32),cv2.INTER_LINEAR)
+    mid=sample(gray,radii).astype(float)
+    left=sample(gray,radii-2).astype(float); right=sample(gray,radii+2).astype(float)
+    contrast=np.maximum(abs(mid-left),abs(mid-right))
+    cyan=sample(mask,radii)>100
+    # Require support across the circumference rather than isolated bright arcs.
+    support=np.mean((contrast>12)&cyan,axis=1)
+    coverage=np.mean(cyan,axis=1)
+    score=support+.35*coverage
+    peaks=np.where((score[1:-1]>=score[:-2])&(score[1:-1]>=score[2:]))[0]+1
+    peaks=[i for i in peaks if coverage[i]>.45 and support[i]>.20]
+    if not peaks: return None
+    i=max(peaks,key=lambda i:score[i]-(.008*abs(radii[i]-prior) if prior is not None else 0))
     return float(radii[i])
 
 def detect(frame,tracks=()):
-    h,w=frame.shape[:2]; scale=540/h
-    small=cv2.resize(frame,(round(w*scale),540)); hsv=cv2.cvtColor(small,cv2.COLOR_BGR2HSV)
-    mask=cv2.inRange(hsv,(85,100,125),(110,255,255))
-    edge=cv2.Canny(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY),45,110)
-    edge=cv2.dilate(edge,np.ones((3,3),np.uint8))
+    h,w=frame.shape[:2]
+    small=cv2.resize(frame,(round(w*540/h),540))
+    hsv=cv2.cvtColor(small,cv2.COLOR_BGR2HSV)
+    gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+    mask=cv2.inRange(hsv,(85,80,100),(115,255,255))
     filled=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((5,5),np.uint8))
     contours,_=cv2.findContours(filled,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)
-    out=[]
+    cores=[]
     for c in contours:
-        area=cv2.contourArea(c); (x,y),r=cv2.minEnclosingCircle(c)
-        if not 33<r<51 or area/(np.pi*r*r)<.65: continue
-        x0=max(0,int(x-r)); x1=min(mask.shape[1],int(x+r)+1)
-        y0=max(0,int(y-r)); y1=min(mask.shape[0],int(y+r)+1)
-        yy,xx=np.ogrid[y0:y1,x0:x1]
-        if np.mean(mask[y0:y1,x0:x1][(xx-x)**2+(yy-y)**2<(r*.8)**2]>0)<.35: continue
-        outer=radial(mask,x,y,r)
-        if outer is None or any(np.hypot(x-a,y-b)<20 for a,b,_,_ in out): continue
-        out.append((x,y,r,outer))
+        (x,y),r=cv2.minEnclosingCircle(c)
+        if 33<r<51 and cv2.contourArea(c)/(np.pi*r*r)>.65:
+            cores.append((x,y,r))
+    out=[]
+    for x,y,r in cores:
+        if any(np.hypot(x-a,y-b)<22 for a,b,_,_ in out): continue
+        t=min(tracks,key=lambda t:np.hypot(t[0]-x,t[1]-y),default=None)
+        prior=t[2] if t is not None and np.hypot(t[0]-x,t[1]-y)<22 and not t[4] else None
+        outer=ring(gray,mask,x,y,r,prior)
+        if outer is not None: out.append((x,y,r,outer))
     for t in tracks:
+        if t[4] or time.perf_counter()-t[5]>.08: continue
         x,y,r=t[0],t[1],t[8]
-        if t[4] or any(np.hypot(x-a,y-b)<22 for a,b,_,_ in out): continue
-        if t[5]+.055<time.perf_counter(): continue
-        # Require the cyan orb core to remain present before reusing its centre.
+        if any(np.hypot(x-a,y-b)<22 for a,b,_,_ in out): continue
         xx=np.rint(x+r*.55*COS).astype(int); yy=np.rint(y+r*.55*SIN).astype(int)
         if np.mean(mask[np.clip(yy,0,mask.shape[0]-1),np.clip(xx,0,mask.shape[1]-1)]>0)<.30: continue
-        outer=radial(mask,x,y,r,edge,t[2]+2)
-        if outer is not None and r+1<=outer<=t[2]+2:
-            out.append((x,y,r,outer))
+        outer=ring(gray,mask,x,y,r,t[2])
+        if outer is not None: out.append((x,y,r,outer))
     return out
 
 def main(drain,home):
@@ -134,7 +135,7 @@ def main(drain,home):
                     t=next((t for t in tracks if np.hypot(t[0]-x,t[1]-y)<22),None)
                     if t is None: t=[x,y,outer,0,False,now,deque(maxlen=7),None,r]; tracks.append(t)
                     else:
-                        if outer>t[2]+2 or (now-t[5]<.025 and t[2]-outer>12):
+                        if outer>t[2]+4 or (now-t[5]<.025 and t[2]-outer>18):
                             t[7]=None
                             continue
                         if outer<t[2]-.4: t[3]+=1
@@ -148,18 +149,19 @@ def main(drain,home):
                         ts=np.array([a for a,b in t[6]]); gaps=np.array([b for a,b in t[6]])
                         if ts[-1]-ts[0]>.025:
                             weights=np.linspace(.5,1,len(ts))
-                            speed=-np.polyfit(ts-ts[0],gaps,1,w=weights)[0]
+                            slopes=[(gaps[i]-gaps[j])/(ts[j]-ts[i]) for i in range(len(ts)) for j in range(i+1,len(ts)) if ts[j]-ts[i]>.015]
+                            speed=float(np.median(slopes)) if slopes else 0
                             if 15<speed<500 and gaps[-1]>args.gap:
                                 residual=np.max(np.abs(gaps-np.polyval(np.polyfit(ts-ts[0],gaps,1,w=weights),ts-ts[0])))
                                 eta=(gaps[-1]-args.gap)/speed
-                                if residual<=2 and eta<=.065+max(0,lead): t[7]=ts[-1]+eta-lead
+                                if residual<=3 and eta<=.09+max(0,lead): t[7]=ts[-1]+eta-lead
                                 else: t[7]=None
                     event='track'
                     if not t[4] and t[3]>=2 and 0<=outer-r<=args.gap and t[7] is None:
                         t[7]=now+max(0,-lead)
                     log.writerow([now,move-48,round(x,1),round(y,1),round(r,2),outer,event,processing_ms,t[7],''])
                 for t in tracks:
-                    if not t[4] and t[7] is not None and time.perf_counter()>=t[7] and time.perf_counter()-t[5]<.055+max(0,-lead) and time.perf_counter()-t[7]<.025:
+                    if not t[4] and t[7] is not None and time.perf_counter()>=t[7] and time.perf_counter()-t[5]<.08+max(0,-lead) and time.perf_counter()-t[7]<.025:
                         t[4]=True; suppress=time.perf_counter()+.15
                         event='would_press_predicted' if args.dry else 'press_predicted'
                         if not args.dry:
