@@ -3,7 +3,18 @@ import cv2, numpy as np, time, csv, argparse
 from collections import deque
 from pathlib import Path
 
-def detect(frame):
+ANGLES=np.linspace(0,2*np.pi,96,endpoint=False)
+COS=np.cos(ANGLES); SIN=np.sin(ANGLES)
+def radial(mask,x,y,r):
+    radii=np.arange(max(1,round(r)+1),min(110,round(r*2.5)))
+    xs=np.rint(x+radii[:,None]*COS).astype(int)
+    ys=np.rint(y+radii[:,None]*SIN).astype(int)
+    valid=(xs>=0)&(xs<mask.shape[1])&(ys>=0)&(ys<mask.shape[0])
+    scores=np.mean((mask[np.clip(ys,0,mask.shape[0]-1),np.clip(xs,0,mask.shape[1]-1)]>0)&valid,axis=1)
+    candidates=radii[scores>.55]
+    return int(candidates[-1]) if len(candidates) else None
+
+def detect(frame,tracks=()):
     h,w=frame.shape[:2]; scale=540/h
     small=cv2.resize(frame,(round(w*scale),540)); hsv=cv2.cvtColor(small,cv2.COLOR_BGR2HSV)
     mask=cv2.inRange(hsv,(85,100,125),(110,255,255))
@@ -13,17 +24,19 @@ def detect(frame):
     for c in contours:
         area=cv2.contourArea(c); (x,y),r=cv2.minEnclosingCircle(c)
         if not 33<r<51 or area/(np.pi*r*r)<.65: continue
-        yy,xx=np.ogrid[:540,:small.shape[1]]; dist=np.hypot(xx-x,yy-y)
-        if np.mean(mask[dist<r*.8]>0)<.35: continue
-        angles=np.linspace(0,2*np.pi,96,endpoint=False); scores=[]
-        for rr in range(round(r)+1, min(110,round(r*2.5))):
-            xs=np.round(x+rr*np.cos(angles)).astype(int); ys=np.round(y+rr*np.sin(angles)).astype(int)
-            valid=(xs>=0)&(xs<small.shape[1])&(ys>=0)&(ys<540)
-            scores.append((np.count_nonzero(mask[ys[valid],xs[valid]])/96,rr))
-        rings=[rr for score,rr in scores if score>.55]
-        if not rings: continue
-        if any(np.hypot(x-a,y-b)<20 for a,b,_,_ in out): continue
-        out.append((x,y,r,max(rings)))
+        x0=max(0,int(x-r)); x1=min(mask.shape[1],int(x+r)+1)
+        y0=max(0,int(y-r)); y1=min(mask.shape[0],int(y+r)+1)
+        yy,xx=np.ogrid[y0:y1,x0:x1]
+        if np.mean(mask[y0:y1,x0:x1][(xx-x)**2+(yy-y)**2<(r*.8)**2]>0)<.35: continue
+        outer=radial(mask,x,y,r)
+        if outer is None or any(np.hypot(x-a,y-b)<20 for a,b,_,_ in out): continue
+        out.append((x,y,r,outer))
+    for t in tracks:
+        x,y,r=t[0],t[1],t[8]
+        if t[4] or any(np.hypot(x-a,y-b)<22 for a,b,_,_ in out): continue
+        outer=radial(mask,x,y,r)
+        if outer is not None and r+1<=outer<=t[2]+2:
+            out.append((x,y,r,outer))
     return out
 
 def main(drain,home):
@@ -78,20 +91,24 @@ def main(drain,home):
                 if frame is None: continue
                 hwnd=u.GetForegroundWindow(); buf=ctypes.create_unicode_buffer(256); u.GetWindowTextW(hwnd,buf,256)
                 if 'roblox' not in buf.value.lower(): move=None; tracks=[]; continue
-                for x,y,r,outer in detect(frame):
+                for x,y,r,outer in detect(frame,tracks):
                     deadline=now+args.timeout
                     t=next((t for t in tracks if np.hypot(t[0]-x,t[1]-y)<22),None)
-                    if t is None: t=[x,y,outer,0,False,now,deque(maxlen=8),None]; tracks.append(t)
+                    if t is None: t=[x,y,outer,0,False,now,deque(maxlen=12),None,r]; tracks.append(t)
                     else:
                         if outer<t[2]-.4: t[3]+=1
                         t[2]=outer; t[5]=now
-                    t[6].append((now,outer-r))
+                    if not t[6] or abs((outer-t[8])-t[6][-1][1])>=.5:
+                        t[6].append((now,outer-t[8]))
                     if len(t[6])>=3 and t[3]>=2:
                         ts=np.array([a for a,b in t[6]]); gaps=np.array([b for a,b in t[6]])
                         if ts[-1]-ts[0]>.025:
                             speed=-np.polyfit(ts-ts[0],gaps,1)[0]
-                            if 10<speed<1000 and gaps[-1]>args.gap:
-                                t[7]=now+min(.25,(gaps[-1]-args.gap)/speed)
+                            if 15<speed<500 and gaps[-1]>args.gap:
+                                residual=np.max(np.abs(gaps-np.polyval(np.polyfit(ts-ts[0],gaps,1),ts-ts[0])))
+                                eta=(gaps[-1]-args.gap)/speed
+                                if residual<=3 and eta<=.18: t[7]=ts[-1]+eta
+                                else: t[7]=None
                     event='track'
                     if not t[4] and t[3]>=2 and 0<=outer-r<=args.gap:
                         t[4]=True; event='would_press' if args.dry else 'press'; suppress=now+.15
@@ -99,11 +116,11 @@ def main(drain,home):
                         print(f'Miku {event}: {move-48}',flush=True)
                     log.writerow([now,move-48,round(x,1),round(y,1),round(r,1),outer,event])
                 for t in tracks:
-                    if not t[4] and t[7] is not None and time.perf_counter()>=t[7] and now-t[5]<.25:
+                    if not t[4] and t[7] is not None and time.perf_counter()>=t[7] and now-t[5]<.18 and time.perf_counter()-t[7]<.045:
                         t[4]=True; suppress=time.perf_counter()+.15
                         event='would_press_predicted' if args.dry else 'press_predicted'
                         if not args.dry:
                             event += '_sent' if press_key(move) else '_failed'
-                        log.writerow([time.perf_counter(),move-48,round(t[0],1),round(t[1],1),'',t[2],event]); print(f'Miku {event}: {move-48}',flush=True)
+                        log.writerow([suppress-.15,move-48,round(t[0],1),round(t[1],1),'',t[2],event]); print(f'Miku {event}: {move-48}',flush=True)
                 tracks=[t for t in tracks if now-t[5]<.35]; f.flush()
     finally: cam.stop()
