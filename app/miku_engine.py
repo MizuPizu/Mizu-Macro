@@ -80,7 +80,6 @@ def main(drain,home):
             result=u.SendInput(1,ctypes.byref(packet),ctypes.sizeof(packet))
             return result,ctypes.get_last_error()
         down=send(8)
-        time.sleep(.035)
         up=send(10)
         print(f'Miku SendInput down={down} up={up}',flush=True)
         return down[0]==1 and up[0]==1
