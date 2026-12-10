@@ -27,7 +27,7 @@ if '--engine' in sys.argv or '--miku' in sys.argv:
     raise SystemExit
 from tkinter import ttk, font as tkfont
 from PIL import ImageDraw
-root=tk.Tk(); root.title('Mizu Macro! — V2.0'); root.geometry('1120x760'); root.minsize(850,650)
+root=tk.Tk(); root.title('Mizu Macro! — V2.1.1'); root.geometry('1120x760'); root.minsize(850,650)
 try: root.iconbitmap(str(BASE/'mizu.ico'))
 except tk.TclError: pass
 art=Image.open(BASE/'art.png').convert('RGB')
@@ -78,7 +78,7 @@ def render(event=None):
     widgets.clear(); canvas.delete('all'); photos.clear(); buttons.clear()
     # Cover the window without distorting the artwork; right anchor protects mascot.
     img=ImageOps.fit(art,(w,h),Image.Resampling.LANCZOS,centering=(1,.5)); photo=ImageTk.PhotoImage(img); photos.append(photo); canvas.create_image(0,0,image=photo,anchor='nw')
-    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.0  /  NANAMI V5.2',10,anchor='ne')
+    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.1.1  /  NANAMI V5.2',10,anchor='ne')
     x=24
     for name,bw in [('Nanami',112),('Statistics',146),('Miku',146),('Settings',110)]:
         button(x,79,bw,43,name,lambda n=name:show(n),tab.get()==name); x+=bw+8
@@ -93,12 +93,11 @@ def render(event=None):
         text(35,190,status.get() if active_engine=='Miku' else 'OFFLINE',17,'#a9e0ce',True,tag='status')
         text(35,226,'Moves 1 & 3 / experimental ring tracker',12)
         bw=min(350,int(w*.40))
-        button(35,265,bw,49,'Start Miku (diagnostic)',lambda:start('Miku',True))
-        button(35,323,bw,49,'Start Miku (live)',lambda:start('Miku'),True)
-        button(35,381,bw,49,'Arm / disarm',lambda:send('toggle') if active_engine=='Miku' else None)
-        button(35,439,bw,49,'Stop engine',lambda:send('stop'))
-        text(35,500,'No orb timeout (s)'); field(235,495,90,'miku_timeout')
-        text(35,535,'Ring gap (540p px)'); field(235,530,90,'miku_gap')
+        button(35,265,bw,49,'Start Miku',lambda:start('Miku'),True)
+        button(35,323,bw,49,'Arm / disarm',lambda:send('toggle') if active_engine=='Miku' else None)
+        button(35,381,bw,49,'Stop engine',lambda:send('stop'))
+        text(35,450,'No orb timeout (s)'); field(235,445,90,'miku_timeout')
+        text(35,485,'Ring gap (540p px)'); field(235,480,90,'miku_gap')
     elif name=='Statistics':
         text(35,190,'Nanami / session verification',12)
         text(35,226,'Critical hit progression',11,'#a9e0ce',True)
