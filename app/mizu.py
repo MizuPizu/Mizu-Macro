@@ -27,7 +27,7 @@ if '--engine' in sys.argv or '--miku' in sys.argv:
     raise SystemExit
 from tkinter import ttk, font as tkfont
 from PIL import ImageDraw
-root=tk.Tk(); root.title('Mizu Macro! — V2.4.0'); root.geometry('1120x760'); root.minsize(850,700)
+root=tk.Tk(); root.title('Mizu Macro! — V2.4.1'); root.geometry('1120x760'); root.minsize(850,700)
 try: root.iconbitmap(str(BASE/'mizu.ico'))
 except tk.TclError: pass
 art=Image.open(BASE/'art.png').convert('RGB')
@@ -49,7 +49,7 @@ def save(kind='Settings'):
             p,l,t=[float(vars[k].get()) for k in ('ping','lead','tol')]
             if not (0<=p<=500 and -20<=l<=20 and .2<=t<=3): raise ValueError('Invalid Nanami timing settings')
         if kind=='Miku':
-            if vars['miku_mode'].get() not in ('legacy','hybrid'): raise ValueError('Invalid Miku engine')
+            if vars['miku_mode'].get() not in ('legacy','hybrid','hybrid_v2'): raise ValueError('Invalid Miku engine')
             timeout=float(vars['miku_timeout'].get()); gap=float(vars['miku_gap'].get())
             if not (0<=timeout<float('inf')): raise ValueError('Timeout must be zero or a positive number')
             if not -250<=float(vars['miku_ping'].get())<=250: raise ValueError('Ping adjustment must be between -250 and 250 ms')
@@ -76,7 +76,7 @@ def pill_image(w,h,color,edge):
 def button(x,y,w,h,t,cmd,active=False):
     normal=pill_image(w,h,'#f0b8df' if active else '#a9e0ce','#f9d4ec' if active else '#d5f5e7'); hover=pill_image(w,h,'#f9d4ec' if active else '#d5f5e7','#f5e3f0'); photos.extend([normal,hover]); tag='button'+str(len(buttons)); buttons.append(tag); item=canvas.create_image(x,y,image=normal,anchor='nw',tags=tag); text(x+w/2,y+(h-5)/2,t,11,'#24495a',True,'center',tag); canvas.tag_bind(tag,'<Enter>',lambda e: (canvas.itemconfigure(item,image=hover),canvas.configure(cursor='hand2'))); canvas.tag_bind(tag,'<Leave>',lambda e: (canvas.itemconfigure(item,image=normal),canvas.configure(cursor=''))); canvas.tag_bind(tag,'<Button-1>',lambda e:cmd())
 def field(x,y,w,k,combo=False):
-    if combo: obj=ttk.Combobox(canvas,textvariable=vars[k],values=['hybrid','legacy'] if k=='miku_mode' else list(keymap),state='readonly',style='Mizu.TCombobox')
+    if combo: obj=ttk.Combobox(canvas,textvariable=vars[k],values=['hybrid_v2','hybrid','legacy'] if k=='miku_mode' else list(keymap),state='readonly',style='Mizu.TCombobox')
     else: obj=tk.Entry(canvas,textvariable=vars[k],bg='#286178',fg='#e4f5ee',insertbackground='#e4f5ee',relief='flat',font=(family,11))
     widgets.append(obj); canvas.create_window(x,y,window=obj,width=w,height=28,anchor='nw')
 def show(name):
@@ -88,7 +88,7 @@ def render(event=None):
     widgets.clear(); canvas.delete('all'); photos.clear(); buttons.clear()
     # Cover the window without distorting the artwork; right anchor protects mascot.
     img=ImageOps.fit(art,(w,h),Image.Resampling.LANCZOS,centering=(1,.5)); photo=ImageTk.PhotoImage(img); photos.append(photo); canvas.create_image(0,0,image=photo,anchor='nw')
-    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.4.0  /  NANAMI V5.2',10,anchor='ne')
+    text(26,20,'Mizu Macro!',26,bold=True); text(w-24,35,'V2.4.1  /  NANAMI V5.2',10,anchor='ne')
     x=24
     for name,bw in [('Nanami',112),('Miku',146),('Settings',110),('Statistics',146)]:
         button(x,79,bw,43,name,lambda n=name:show(n),tab.get()==name); x+=bw+8
